@@ -1,0 +1,1108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>3D 2048 — 棋子传奇</title>
+<style>
+  :root { --bg: #0d0d1a; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    overflow: hidden;
+    font-family: 'Georgia', 'Times New Roman', serif;
+    user-select: none; -webkit-user-select: none;
+    touch-action: none;
+    height: 100vh; width: 100vw;
+  }
+
+  #loading {
+    position: fixed; inset: 0; z-index: 100;
+    display: flex; flex-direction: column;
+    justify-content: center; align-items: center;
+    background: #0d0d1a;
+    color: #ffd700;
+    font-family: 'Georgia', serif;
+  }
+  #loading .spinner {
+    width: 50px; height: 50px;
+    border: 3px solid rgba(255,215,0,0.2);
+    border-top-color: #ffd700;
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+    margin-bottom: 16px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #loading .text { font-size: 16px; letter-spacing: 3px; }
+  #loading .error { color: #ff4444; font-size: 14px; margin-top: 12px; display: none; text-align: center; max-width: 400px; line-height: 1.6; }
+
+  #ui-top {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+    display: flex; justify-content: center; gap: 20px;
+    padding: 18px 24px; pointer-events: none;
+  }
+  .panel {
+    pointer-events: auto;
+    background: rgba(10, 10, 30, 0.8);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 215, 0, 0.2);
+    border-radius: 14px; padding: 12px 28px;
+    color: #ffd700; text-align: center;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.5);
+  }
+  .panel .label { font-size: 11px; letter-spacing: 3px; text-transform: uppercase; opacity: 0.6; }
+  .panel .value { font-size: 38px; font-weight: bold; line-height: 1.2; }
+  .panel.best-panel .value { font-size: 22px; opacity: 0.8; }
+  .panel.best-panel .label { color: #ffaa44; }
+
+  #game-over-overlay {
+    position: fixed; inset: 0; z-index: 20;
+    background: rgba(0,0,0,0.75);
+    display: none; flex-direction: column;
+    justify-content: center; align-items: center;
+    pointer-events: auto;
+  }
+  #game-over-overlay.active { display: flex; }
+  #game-over-overlay .msg {
+    font-size: 44px; color: #fff; font-weight: bold;
+    text-shadow: 0 0 24px rgba(255,215,0,0.7);
+    margin-bottom: 16px; letter-spacing: 3px;
+  }
+  #game-over-overlay .sub {
+    color: #aaa; font-size: 16px; margin-bottom: 24px;
+  }
+  #game-over-overlay button {
+    padding: 14px 44px; font-size: 18px; cursor: pointer;
+    background: linear-gradient(135deg, #ffd700, #ffaa00);
+    color: #0d0d1a; border: none; border-radius: 30px;
+    font-weight: bold; letter-spacing: 3px;
+    transition: all 0.3s; font-family: inherit;
+  }
+  #game-over-overlay button:hover {
+    transform: scale(1.06);
+    box-shadow: 0 0 36px rgba(255,215,0,0.5);
+  }
+
+  #hint {
+    position: fixed; bottom: 22px; left: 0; right: 0; z-index: 10;
+    text-align: center; pointer-events: none;
+    color: rgba(255,255,255,0.3); font-size: 12px; letter-spacing: 2px;
+  }
+</style>
+</head>
+<body>
+
+<div id="loading">
+  <div class="spinner"></div>
+  <div class="text">LOADING</div>
+  <div class="error" id="load-error"></div>
+</div>
+
+<div id="ui-top">
+  <div class="panel">
+    <div class="label">⚔ 分数</div>
+    <div class="value" id="score">0</div>
+  </div>
+  <div class="panel best-panel">
+    <div class="label">🏆 最佳</div>
+    <div class="value" id="best-score">0</div>
+  </div>
+</div>
+
+<div id="game-over-overlay">
+  <div class="msg" id="go-msg">🏁 游戏结束</div>
+  <div class="sub" id="go-sub"></div>
+  <button id="restart-btn">🔄 再来一局</button>
+</div>
+
+<div id="hint">↑ ↓ ← → 或 WASD 移动棋子 · 数字越大棋子越重量级 · 落地震动</div>
+
+<!-- 本地three.min.js，兼容file://协议 -->
+<script src="three.min.js" onerror="loadCDNFallback()"></script>
+<script>
+// 如果本地文件加载失败，尝试CDN
+function loadCDNFallback() {
+  var CDNS = [
+    'https://cdn.jsdelivr.net/npm/three@0.157.0/build/three.min.js',
+    'https://unpkg.com/three@0.157.0/build/three.min.js',
+  ];
+  var idx = 0;
+  function tryNext() {
+    if (idx >= CDNS.length) {
+      showLoadError('CDN 不可达');
+      return;
+    }
+    var s = document.createElement('script');
+    s.src = CDNS[idx];
+    s.onerror = function() { idx++; tryNext(); };
+    document.head.appendChild(s);
+  }
+  tryNext();
+}
+
+function showLoadError(msg) {
+  var el = document.getElementById('load-error');
+  var spin = document.getElementById('loading').querySelector('.spinner');
+  var txt = document.getElementById('loading').querySelector('.text');
+  if (spin) spin.style.display = 'none';
+  if (txt) txt.style.display = 'none';
+  el.style.display = 'block';
+  el.innerHTML = '⚠️ 加载失败<br><br>请确认 three.min.js 和 index.html<br>在同一目录下<br><br>当前目录:<br><code>F:\\OpenClawProjects\\game-2048-3d\\</code>';
+}
+
+// 等待THREE就绪后启动
+(function waitThree() {
+  if (typeof THREE !== 'undefined') {
+    // 诊断: 检测 WebGL
+    var canvas = document.createElement('canvas');
+    var gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    var le = document.getElementById('load-error');
+    le.style.display = 'block';
+
+    if (!gl) {
+      le.style.color = '#ff4444';
+      le.innerHTML = '❌ 浏览器不支持 WebGL<br><br>请尝试：<br>1. 使用 Chrome/Edge 最新版<br>2. 开启硬件加速<br>3. 更新显卡驱动';
+      var sp = document.querySelector('#loading .spinner');
+      var tx = document.querySelector('#loading .text');
+      if(sp) sp.style.display = 'none';
+      if(tx) tx.style.display = 'none';
+      return;
+    }
+
+    // WebGL 可用，尝试启动
+    le.style.color = '#4caf50';
+    le.innerHTML = '✅ WebGL: ' + (gl.getParameter(gl.RENDERER) || 'OK') + '<br>正在启动游戏...';
+    document.getElementById('loading').style.display = 'none';
+
+    try { initGame(); } catch(e) {
+      console.error('Init error:', e);
+      le.style.color = '#ff4444';
+      le.style.display = 'block';
+      var errDetail = (e.stack || e.message || String(e)).replace(/\n/g, '<br>');
+      le.innerHTML = '⚠️ 游戏启动失败<br><br>WebGL 正常但初始化出错：<br><small>' + errDetail + '</small>';
+      document.getElementById('loading').style.display = 'flex';
+      var sp = document.querySelector('#loading .spinner');
+      var tx = document.querySelector('#loading .text');
+      if(sp) sp.style.display = 'none';
+      if(tx) tx.style.display = 'none';
+    }
+    return;
+  }
+  setTimeout(waitThree, 50);
+})();
+
+function initGame() {
+var T = THREE;
+
+// ────────────────────────────────────────
+// DOM
+// ────────────────────────────────────────
+var $score = document.getElementById('score');
+var $best = document.getElementById('best-score');
+var $overlay = document.getElementById('game-over-overlay');
+var $goMsg = document.getElementById('go-msg');
+var $goSub = document.getElementById('go-sub');
+var $restart = document.getElementById('restart-btn');
+
+// ────────────────────────────────────────
+// CONSTANTS
+// ────────────────────────────────────────
+var N = 4;
+var CELL = 2.4;
+var HALF = (N - 1) / 2;
+
+// ────────────────────────────────────────
+// THREE.JS SETUP
+// ────────────────────────────────────────
+var scene = new T.Scene();
+scene.background = new T.Color(0x0d0d1a);
+scene.fog = new T.FogExp2(0x0d0d1a, 0.012);
+
+var renderer = new T.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = T.PCFSoftShadowMap;
+renderer.outputColorSpace = T.SRGBColorSpace;
+renderer.toneMapping = T.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+document.body.appendChild(renderer.domElement);
+
+// Camera
+var cam = new T.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.5, 60);
+var camBase = new T.Vector3(0, 13.5, 13.8);
+var camLook = new T.Vector3(0, 0, -0.5);
+cam.position.copy(camBase);
+cam.lookAt(camLook);
+
+// ────────────────────────────────────────
+// LIGHTING
+// ────────────────────────────────────────
+scene.add(new T.AmbientLight(0x334466, 2.0));
+
+var sun = new T.DirectionalLight(0xffeedd, 5.0);
+sun.position.set(10, 16, 8);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 0.5;
+sun.shadow.camera.far = 55;
+sun.shadow.camera.left = -16; sun.shadow.camera.right = 16;
+sun.shadow.camera.top = 16; sun.shadow.camera.bottom = -16;
+sun.shadow.bias = -0.00015;
+sun.shadow.normalBias = 0.02;
+scene.add(sun);
+
+var rim = new T.DirectionalLight(0x6666cc, 1.5);
+rim.position.set(-6, 4, -5);
+scene.add(rim);
+
+var pointL = new T.PointLight(0xff9944, 32, 22, 1.5);
+pointL.position.set(0, 5.5, 0);
+scene.add(pointL);
+
+// ────────────────────────────────────────
+// MATERIALS (pre-created for reuse)
+// ────────────────────────────────────────
+var woodMat = new T.MeshStandardMaterial({ color: 0x2c1810, roughness: 0.35, metalness: 0.4 });
+var feltMat = new T.MeshStandardMaterial({ color: 0x1a3020, roughness: 0.7, metalness: 0.05 });
+var goldMat = new T.MeshStandardMaterial({ color: 0xc8a84e, roughness: 0.25, metalness: 0.85 });
+
+// ────────────────────────────────────────
+// BOARD CONSTRUCTION
+// ────────────────────────────────────────
+var boardGroup = new T.Group();
+scene.add(boardGroup);
+
+// Base pedestal
+var pedestalH = 0.35;
+var baseGeo = new T.BoxGeometry(N * CELL + 1.2, pedestalH, N * CELL + 1.2);
+var baseMesh = new T.Mesh(baseGeo, woodMat);
+baseMesh.position.y = -pedestalH / 2 - 0.1;
+baseMesh.castShadow = true; baseMesh.receiveShadow = true;
+boardGroup.add(baseMesh);
+
+// Beveled top
+var topGeo = new T.BoxGeometry(N * CELL + 0.5, 0.12, N * CELL + 0.5);
+var topMesh = new T.Mesh(topGeo, new T.MeshStandardMaterial({ color: 0x3a2210, roughness: 0.3, metalness: 0.5 }));
+topMesh.position.y = 0.06;
+topMesh.receiveShadow = true;
+boardGroup.add(topMesh);
+
+// Playing surface
+var surfaceGeo = new T.BoxGeometry(N * CELL + 0.25, 0.06, N * CELL + 0.25);
+var surfaceMesh = new T.Mesh(surfaceGeo, feltMat);
+surfaceMesh.position.y = 0.15;
+surfaceMesh.receiveShadow = true;
+boardGroup.add(surfaceMesh);
+
+// Cell tiles
+for (var r = 0; r < N; r++) {
+  for (var c = 0; c < N; c++) {
+    var cellGeo = new T.BoxGeometry(CELL - 0.25, 0.02, CELL - 0.25);
+    var cellColor = (r + c) % 2 === 0 ? 0x1c3520 : 0x182d1c;
+    var cellMat = new T.MeshStandardMaterial({ color: cellColor, roughness: 0.8, metalness: 0.05 });
+    var cellMesh = new T.Mesh(cellGeo, cellMat);
+    cellMesh.position.set((c - HALF) * CELL, 0.19, (r - HALF) * CELL);
+    cellMesh.receiveShadow = true;
+    boardGroup.add(cellMesh);
+  }
+}
+
+// Grid lines (gold trim)
+for (var i = 0; i <= N; i++) {
+  var pos = (i - N / 2) * CELL;
+  var lineL = N * CELL - 0.2;
+  var lineGeo = new T.BoxGeometry(lineL, 0.008, 0.04);
+  var line1 = new T.Mesh(lineGeo, goldMat);
+  line1.position.set(0, 0.2, pos);
+  boardGroup.add(line1);
+  var lineGeo2 = new T.BoxGeometry(0.04, 0.008, lineL);
+  var line2 = new T.Mesh(lineGeo2, goldMat);
+  line2.position.set(pos, 0.2, 0);
+  boardGroup.add(line2);
+}
+
+// Corner ornaments
+for (var x = -1; x <= 1; x += 2) {
+  for (var z = -1; z <= 1; z += 2) {
+    var orbGeo = new T.SphereGeometry(0.2, 20, 20);
+    var orb = new T.Mesh(orbGeo, goldMat);
+    orb.position.set(x * (N * CELL / 2 + 0.4), 0.32, z * (N * CELL / 2 + 0.4));
+    orb.castShadow = true;
+    boardGroup.add(orb);
+  }
+}
+
+// ────────────────────────────────────────
+// PIECE FACTORY
+// ────────────────────────────────────────
+var texCache = {};
+
+function numTex(v) {
+  if (texCache[v]) return texCache[v];
+  var sz = 256;
+  var canvas = document.createElement('canvas');
+  canvas.width = sz; canvas.height = sz;
+  var ctx = canvas.getContext('2d');
+
+  var grad = ctx.createRadialGradient(sz/2, sz/2, sz*0.1, sz/2, sz/2, sz*0.47);
+  grad.addColorStop(0, 'rgba(0,0,0,0.5)');
+  grad.addColorStop(1, 'rgba(0,0,0,0.15)');
+  ctx.fillStyle = grad;
+  ctx.beginPath(); ctx.arc(sz/2, sz/2, sz*0.47, 0, Math.PI*2); ctx.fill();
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(sz/2, sz/2, sz*0.46, 0, Math.PI*2); ctx.stroke();
+
+  var fs = v >= 10000 ? 56 : v >= 1000 ? 70 : v >= 100 ? 88 : 108;
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold ' + fs + 'px "Georgia", serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = 10;
+  ctx.fillText(String(v), sz/2, sz/2);
+
+  var tex = new T.CanvasTexture(canvas);
+  tex.minFilter = T.LinearFilter;
+  tex.magFilter = T.LinearFilter;
+  tex.colorSpace = T.SRGBColorSpace;
+  texCache[v] = tex;
+  return tex;
+}
+
+function pieceColor(v) {
+  var map = { 2:0xeee4da,4:0xede0c8,8:0xf2b179,16:0xf59563,32:0xf67c5f,64:0xf65e3b,
+    128:0xedcf72,256:0xedcc61,512:0xedc850,1024:0xedc53f,2048:0xedc22e,4096:0xee3333,8192:0xff00aa };
+  return map[v] || 0xedc22e;
+}
+
+function pieceEmissive(v) {
+  if (v >= 4096) return 0x331111;
+  if (v >= 1024) return 0x221100;
+  if (v >= 256)  return 0x110800;
+  return 0x000000;
+}
+
+function shapeForTier(tier) {
+  if (tier <= 1) return 'pawn';
+  if (tier <= 3) return 'knight';
+  if (tier <= 5) return 'rook';
+  if (tier <= 7) return 'bishop';
+  if (tier <= 9) return 'queen';
+  return 'king';
+}
+
+function createPiece(value) {
+  var g = new T.Group();
+  var color = pieceColor(value);
+  var em = pieceEmissive(value);
+  var tier = Math.floor(Math.log2(value)) - 1;
+  var shape = shapeForTier(tier);
+
+  var mainMat = new T.MeshStandardMaterial({ color: color, roughness: 0.22, metalness: 0.12, emissive: em, emissiveIntensity: tier >= 7 ? 0.45 : tier >= 5 ? 0.2 : 0 });
+  var darkMat = new T.MeshStandardMaterial({ color: new T.Color(color).multiplyScalar(0.65), roughness: 0.3, metalness: 0.35 });
+  var accentMat = new T.MeshStandardMaterial({ color: new T.Color(color).multiplyScalar(1.3), roughness: 0.18, metalness: 0.7 });
+
+  var bodyH = 0.35 + tier * 0.16;
+  var bodyR = 0.32 + tier * 0.07;
+
+  // Base plate
+  var plateGeo = new T.CylinderGeometry(bodyR * 1.15, bodyR * 1.25, 0.08 + tier * 0.025, 28);
+  var plate = new T.Mesh(plateGeo, darkMat);
+  plate.position.y = -bodyH / 2 - 0.04;
+  plate.castShadow = true; plate.receiveShadow = true;
+  g.add(plate);
+
+  // Decorative ring
+  if (tier >= 3) {
+    var ringGeo = new T.TorusGeometry(bodyR * 1.1, 0.025, 8, 28);
+    var ring = new T.Mesh(ringGeo, accentMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = -bodyH / 2 + 0.02;
+    g.add(ring);
+  }
+
+  // Body shape
+  var bodyGeo;
+  switch (shape) {
+    case 'pawn':
+      bodyGeo = new T.SphereGeometry(bodyR, 28, 22, 0, Math.PI * 2, 0, Math.PI * 0.6);
+      break;
+    case 'knight':
+      bodyGeo = new T.BoxGeometry(bodyR * 1.5, bodyH, bodyR * 1.0, 1, 1, 1);
+      break;
+    case 'rook':
+      bodyGeo = new T.CylinderGeometry(bodyR, bodyR * 0.78, bodyH, 28);
+      break;
+    case 'bishop':
+      var pts = [];
+      for (var i = 0; i <= 14; i++) {
+        var t = i / 14;
+        var y = -bodyH / 2 + t * bodyH * 1.2;
+        var rr;
+        if (t < 0.25) rr = bodyR * 0.5 + (bodyR - bodyR * 0.5) * (t / 0.25);
+        else if (t < 0.6) rr = bodyR;
+        else if (t < 0.85) rr = bodyR - (bodyR - bodyR * 0.4) * ((t - 0.6) / 0.25);
+        else rr = bodyR * 0.4 + (bodyR * 0.55 - bodyR * 0.4) * ((t - 0.85) / 0.15);
+        pts.push(new T.Vector2(rr, y));
+      }
+      bodyGeo = new T.LatheGeometry(pts, 28);
+      break;
+    case 'queen':
+      var pts2 = [];
+      for (var j = 0; j <= 16; j++) {
+        var t2 = j / 16;
+        var y2 = -bodyH / 2 + t2 * bodyH * 1.35;
+        var r2;
+        if (t2 < 0.08) r2 = bodyR * 0.55 + (bodyR * 1.08 - bodyR * 0.55) * (t2 / 0.08);
+        else if (t2 < 0.35) r2 = bodyR * 1.08;
+        else if (t2 < 0.62) r2 = bodyR * 1.08 - (bodyR * 1.08 - bodyR * 0.42) * ((t2 - 0.35) / 0.27);
+        else if (t2 < 0.88) r2 = bodyR * 0.42 + (bodyR * 0.6 - bodyR * 0.42) * ((t2 - 0.62) / 0.26);
+        else r2 = bodyR * 0.6 - (bodyR * 0.6 - bodyR * 0.2) * ((t2 - 0.88) / 0.12);
+        pts2.push(new T.Vector2(r2, y2));
+      }
+      bodyGeo = new T.LatheGeometry(pts2, 32);
+      break;
+    case 'king':
+      bodyGeo = new T.CylinderGeometry(bodyR * 0.65, bodyR * 1.1, bodyH * 1.5, 8);
+      break;
+    default:
+      bodyGeo = new T.CylinderGeometry(bodyR, bodyR, bodyH, 28);
+  }
+
+  var body = new T.Mesh(bodyGeo, mainMat);
+  body.castShadow = true; body.receiveShadow = true;
+  g.add(body);
+
+  var bodyTop = (shape === 'bishop' ? bodyH * 1.2 : shape === 'queen' ? bodyH * 1.35 : shape === 'king' ? bodyH * 1.5 : bodyH) / 2;
+
+  // Top cap
+  var capGeo = new T.CylinderGeometry(bodyR * 0.5, bodyR * 0.72, 0.07 + tier * 0.02, 28);
+  var cap = new T.Mesh(capGeo, accentMat);
+  cap.position.y = bodyTop;
+  cap.castShadow = true;
+  g.add(cap);
+
+  // Crown spikes
+  if (tier >= 5) {
+    var nSpikes = tier >= 8 ? 8 : 6;
+    var spikeH = 0.1 + tier * 0.025;
+    var spikeR = bodyR * 0.4;
+    for (var k = 0; k < nSpikes; k++) {
+      var a = (k / nSpikes) * Math.PI * 2;
+      var sGeo = new T.ConeGeometry(0.04, spikeH, 8);
+      var spike = new T.Mesh(sGeo, accentMat);
+      spike.position.set(Math.cos(a) * spikeR, bodyTop + spikeH / 2, Math.sin(a) * spikeR);
+      spike.castShadow = true;
+      g.add(spike);
+    }
+  }
+
+  // Aura ring
+  if (value >= 512) {
+    var auraGeo = new T.TorusGeometry(bodyR * 1.3, 0.03, 16, 48);
+    var auraMat = new T.MeshBasicMaterial({ color: color, transparent: true, opacity: 0.45 });
+    var aura = new T.Mesh(auraGeo, auraMat);
+    aura.rotation.x = Math.PI / 2;
+    aura.position.y = plate.position.y;
+    aura.name = 'aura';
+    g.add(aura);
+  }
+
+  // Number sign
+  var signGeo = new T.PlaneGeometry(bodyR * 1.6, bodyR * 1.6);
+  var signMat = new T.MeshBasicMaterial({
+    map: numTex(value),
+    transparent: true,
+    side: T.DoubleSide,
+    depthWrite: false,
+  });
+  var sign = new T.Mesh(signGeo, signMat);
+  sign.position.set(0, bodyTop + 0.35, bodyR * 0.35);
+  sign.rotation.x = -0.25;
+  sign.name = 'sign';
+  g.add(sign);
+
+  g.userData = { value: value, tier: tier, color: color, bodyR: bodyR, isDropping: false, mergePulse: 0 };
+  return g;
+}
+
+// ────────────────────────────────────────
+// GAME STATE
+// ────────────────────────────────────────
+var grid, score = 0, bestScore = 0, gameOver = false, busy = false, tileSeq = 0;
+var pieces = new Map();
+var piecesGrp = new T.Group();
+boardGroup.add(piecesGrp);
+
+function wx(col) { return (col - HALF) * CELL; }
+function wz(row) { return (row - HALF) * CELL; }
+
+// ────────────────────────────────────────
+// SHAKE SYSTEM
+// ────────────────────────────────────────
+var shakeAmp = 0, shakeT = 0;
+
+function shake(strength) {
+  shakeAmp = Math.max(shakeAmp, strength);
+  shakeT = Math.max(shakeT, 0.25 + strength * 0.12);
+}
+
+// ────────────────────────────────────────
+// PARTICLES
+// ────────────────────────────────────────
+var fxGroup = new T.Group();
+scene.add(fxGroup);
+var fxs = [];
+
+function burst(pos, color, n) {
+  n = n || 25;
+  var c = new T.Color(color);
+  for (var i = 0; i < n; i++) {
+    var geo = new T.SphereGeometry(0.03 + Math.random() * 0.06, 4, 4);
+    var mat = new T.MeshBasicMaterial({ color: c, transparent: true, opacity: 1 });
+    var p = new T.Mesh(geo, mat);
+    p.position.copy(pos);
+    p.userData = {
+      v: new T.Vector3((Math.random() - 0.5) * 3.5, 2 + Math.random() * 4, (Math.random() - 0.5) * 3.5),
+      life: 1.0, decay: 0.5 + Math.random() * 1.2,
+    };
+    fxGroup.add(p);
+    fxs.push(p);
+  }
+}
+
+// ────────────────────────────────────────
+// GRID OPERATIONS
+// ────────────────────────────────────────
+function emptyGrid() {
+  var g = [];
+  for (var r = 0; r < N; r++) { g[r] = [0,0,0,0]; }
+  return g;
+}
+
+function emptyCells() {
+  var out = [];
+  for (var r = 0; r < N; r++)
+    for (var c = 0; c < N; c++)
+      if (grid[r][c] === 0) out.push({ r: r, c: c });
+  return out;
+}
+
+function moveGrid(dir) {
+  var old = grid.map(function(row) { return row.slice(); });
+  var merged = new Set();
+
+  if (dir === 0 || dir === 1) {
+    for (var c = 0; c < N; c++) {
+      var arr = [];
+      if (dir === 1) { for (var r = N - 1; r >= 0; r--) { if (old[r][c] !== 0) arr.push(old[r][c]); } }
+      else { for (var r = 0; r < N; r++) { if (old[r][c] !== 0) arr.push(old[r][c]); } }
+      // Merge
+      var pairs = [];
+      for (var i = 0; i < arr.length - 1; i++) {
+        if (arr[i] === arr[i + 1]) { pairs.push(i); i++; }
+      }
+      var newArr = [];
+      for (var i = 0; i < arr.length; i++) {
+        if (pairs.indexOf(i) !== -1) { newArr.push(arr[i] * 2); i++; }
+        else { newArr.push(arr[i]); }
+      }
+      while (newArr.length < N) newArr.push(0);
+      if (dir === 1) newArr.reverse();
+
+      for (var r = 0; r < N; r++) {
+        grid[dir === 1 ? (N - 1 - r) : r][c] = newArr[r];
+      }
+      // Track merged positions
+      if (dir === 0) {
+        var dst = 0;
+        for (var i = 0; i < arr.length; i++) {
+          if (pairs.indexOf(i) !== -1) { merged.add(dst + ',' + c); dst++; i++; }
+          else { dst++; }
+        }
+      } else {
+        var dst2 = N - 1;
+        for (var i = arr.length - 1; i >= 0; i--) {
+          if (pairs.indexOf(i - 1) !== -1) { merged.add(dst2 + ',' + c); dst2--; i--; }
+          else { dst2--; }
+        }
+      }
+    }
+  } else {
+    for (var r = 0; r < N; r++) {
+      var arr = [];
+      for (var c = 0; c < N; c++) { if (old[r][c] !== 0) arr.push(old[r][c]); }
+      if (dir === 3) arr.reverse();
+      var pairs = [];
+      for (var i = 0; i < arr.length - 1; i++) {
+        if (arr[i] === arr[i + 1]) { pairs.push(i); i++; }
+      }
+      var newArr = [];
+      for (var i = 0; i < arr.length; i++) {
+        if (pairs.indexOf(i) !== -1) { newArr.push(arr[i] * 2); i++; }
+        else { newArr.push(arr[i]); }
+      }
+      while (newArr.length < N) newArr.push(0);
+      if (dir === 3) newArr.reverse();
+
+      for (var c = 0; c < N; c++) { grid[r][c] = newArr[c]; }
+
+      if (dir === 2) {
+        var dst = 0;
+        for (var i = 0; i < arr.length; i++) {
+          if (pairs.indexOf(i) !== -1) { merged.add(r + ',' + dst); dst++; i++; }
+          else { dst++; }
+        }
+      } else {
+        var dst2 = N - 1;
+        for (var i = arr.length - 1; i >= 0; i--) {
+          if (pairs.indexOf(i - 1) !== -1) { merged.add(r + ',' + dst2); dst2--; i--; }
+          else { dst2--; }
+        }
+      }
+    }
+  }
+
+  return { old: old, merged: merged };
+}
+
+function gridChanged(a, b) {
+  for (var r = 0; r < N; r++)
+    for (var c = 0; c < N; c++)
+      if (a[r][c] !== b[r][c]) return true;
+  return false;
+}
+
+function canMove() {
+  for (var r = 0; r < N; r++) {
+    for (var c = 0; c < N; c++) {
+      if (grid[r][c] === 0) return true;
+      if (r > 0 && grid[r - 1][c] === grid[r][c]) return true;
+      if (r < N - 1 && grid[r + 1][c] === grid[r][c]) return true;
+      if (c > 0 && grid[r][c - 1] === grid[r][c]) return true;
+      if (c < N - 1 && grid[r][c + 1] === grid[r][c]) return true;
+    }
+  }
+  return false;
+}
+
+// ────────────────────────────────────────
+// PIECE MANAGEMENT
+// ────────────────────────────────────────
+function spawnPiece(r, c, v, dropH) {
+  dropH = dropH || 6;
+  var piece = createPiece(v);
+  var x = wx(c), z = wz(r);
+  piece.position.set(x, dropH, z);
+  piece.userData.isDropping = true;
+  piecesGrp.add(piece);
+
+  var id = ++tileSeq;
+  pieces.set(id, {
+    group: piece, row: r, col: c, value: v,
+    ax: x, ay: 0, az: z,
+    sx: x, sy: dropH, sz: z,
+    prog: 0, dur: 0.55 + Math.random() * 0.15,
+    drop: true, dead: false,
+  });
+  return id;
+}
+
+function clearAllPieces() {
+  pieces.forEach(function(d) {
+    piecesGrp.remove(d.group);
+    d.group.traverse(function(c) {
+      if (c.geometry) c.geometry.dispose();
+      if (c.material) {
+        if (c.material.map) {
+          var isCached = false;
+          for (var k in texCache) { if (texCache[k] === c.material.map) { isCached = true; break; } }
+          if (!isCached) c.material.map.dispose();
+        }
+        c.material.dispose();
+      }
+    });
+  });
+  pieces.clear();
+}
+
+// ────────────────────────────────────────
+// MOVE EXECUTION
+// ────────────────────────────────────────
+function doMove(dir) {
+  if (busy || gameOver) return;
+  busy = true;
+
+  var result = moveGrid(dir);
+  if (!gridChanged(result.old, grid)) { busy = false; return; }
+
+  // Compute gained score from merges
+  var gained = 0;
+  result.merged.forEach(function(key) {
+    var parts = key.split(',').map(Number);
+    gained += grid[parts[0]][parts[1]];
+  });
+  score += gained;
+  updateUI();
+
+  // Build piece destination map
+  var pieceDests = [];
+  var assigned = new Set();
+
+  for (var nr = 0; nr < N; nr++) {
+    for (var nc = 0; nc < N; nc++) {
+      if (grid[nr][nc] === 0) continue;
+      var v = grid[nr][nc];
+      var isMerged = result.merged.has(nr + ',' + nc);
+
+      var candidates = [];
+      if (dir <= 1) {
+        for (var or = 0; or < N; or++) {
+          var key = or + ',' + nc;
+          if (result.old[or][nc] !== 0 && !assigned.has(key)) {
+            candidates.push({ r: or, c: nc, v: result.old[or][nc] });
+          }
+        }
+      } else {
+        for (var oc = 0; oc < N; oc++) {
+          var key = nr + ',' + oc;
+          if (result.old[nr][oc] !== 0 && !assigned.has(key)) {
+            candidates.push({ r: nr, c: oc, v: result.old[nr][oc] });
+          }
+        }
+      }
+
+      if (dir === 0) candidates.sort(function(a,b){ return a.r - b.r; });
+      if (dir === 1) candidates.sort(function(a,b){ return b.r - a.r; });
+      if (dir === 2) candidates.sort(function(a,b){ return a.c - b.c; });
+      if (dir === 3) candidates.sort(function(a,b){ return b.c - a.c; });
+
+      if (isMerged && candidates.length >= 2) {
+        for (var i = 0; i < candidates.length - 1; i++) {
+          for (var j = i + 1; j < candidates.length; j++) {
+            if (candidates[i].v + candidates[j].v === v) {
+              assigned.add(candidates[i].r + ',' + candidates[i].c);
+              assigned.add(candidates[j].r + ',' + candidates[j].c);
+              pieceDests.push({ fromR: candidates[i].r, fromC: candidates[i].c, toR: nr, toC: nc, merged: true });
+              pieceDests.push({ fromR: candidates[j].r, fromC: candidates[j].c, toR: nr, toC: nc, merged: true });
+              i = candidates.length; break;
+            }
+          }
+        }
+      } else if (candidates.length >= 1) {
+        for (var k = 0; k < candidates.length; k++) {
+          if (candidates[k].v === v) {
+            assigned.add(candidates[k].r + ',' + candidates[k].c);
+            pieceDests.push({ fromR: candidates[k].r, fromC: candidates[k].c, toR: nr, toC: nc, merged: false });
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Animate pieces to destinations
+  var mergeTargets = new Map();
+
+  pieceDests.forEach(function(pd) {
+    pieces.forEach(function(d, id) {
+      if (d.dead) return;
+      if (d.row === pd.fromR && d.col === pd.fromC) {
+        d.row = pd.toR;
+        d.col = pd.toC;
+        d.sx = d.group.position.x; d.sy = d.group.position.y; d.sz = d.group.position.z;
+        d.ax = wx(pd.toC); d.ay = 0; d.az = wz(pd.toR);
+        d.prog = 0;
+        d.dur = 0.16;
+        d.drop = false;
+        d.group.userData.isDropping = false;
+
+        if (pd.merged) {
+          var key = pd.toR + ',' + pd.toC;
+          if (!mergeTargets.has(key)) mergeTargets.set(key, []);
+          mergeTargets.get(key).push({ id: id, value: d.value });
+        }
+        return; // break forEach
+      }
+    });
+  });
+
+  // Schedule merge resolution
+  setTimeout(function() {
+    mergeTargets.forEach(function(arr, key) {
+      var parts = key.split(',').map(Number);
+      var r = parts[0], c = parts[1];
+      var newV = grid[r][c];
+
+      arr.forEach(function(item) {
+        var d = pieces.get(item.id);
+        if (d) {
+          d.dead = true;
+          piecesGrp.remove(d.group);
+          d.group.traverse(function(child) {
+            if (child.geometry) child.geometry.dispose();
+            if (child.material) child.material.dispose();
+          });
+          pieces.delete(item.id);
+        }
+      });
+
+      var nid = spawnPiece(r, c, newV, 0);
+      var nd = pieces.get(nid);
+      nd.group.position.set(wx(c), 0, wz(r));
+      nd.group.userData.isDropping = false;
+      nd.prog = 1; nd.dur = 1; nd.drop = false;
+      nd.group.userData.mergePulse = 1.0;
+
+      burst(new T.Vector3(wx(c), 0.3, wz(r)), pieceColor(newV), 35 + Math.floor(Math.log2(newV)) * 6);
+      shake(Math.log2(newV) * 0.18);
+    });
+
+    // Spawn new random tile
+    var ec = emptyCells();
+    if (ec.length > 0) {
+      var cell = ec[Math.floor(Math.random() * ec.length)];
+      var v = Math.random() < 0.9 ? 2 : 4;
+      grid[cell.r][cell.c] = v;
+      spawnPiece(cell.r, cell.c, v, 5 + Math.random() * 3);
+    }
+
+    setTimeout(function() {
+      if (!canMove()) {
+        gameOver = true;
+        $goMsg.textContent = '🏁 游戏结束';
+        $goSub.textContent = '最终分数: ' + score.toLocaleString();
+        $overlay.classList.add('active');
+      }
+      busy = false;
+    }, 400);
+  }, 200);
+}
+
+// ────────────────────────────────────────
+// UI
+// ────────────────────────────────────────
+function updateUI() {
+  $score.textContent = score.toLocaleString();
+  if (score > bestScore) {
+    bestScore = score;
+    try { localStorage.setItem('best2048-3d', bestScore); } catch(e) {}
+  }
+  $best.textContent = bestScore.toLocaleString();
+}
+
+// ────────────────────────────────────────
+// INPUT
+// ────────────────────────────────────────
+var dirMap = {
+  ArrowUp: 0, w: 0, W: 0,
+  ArrowDown: 1, s: 1, S: 1,
+  ArrowLeft: 2, a: 2, A: 2,
+  ArrowRight: 3, d: 3, D: 3,
+};
+
+window.addEventListener('keydown', function(e) {
+  var d = dirMap[e.key];
+  if (d !== undefined) { e.preventDefault(); doMove(d); }
+});
+
+// Touch swipe
+var tx0 = 0, ty0 = 0;
+window.addEventListener('touchstart', function(e) { tx0 = e.touches[0].clientX; ty0 = e.touches[0].clientY; }, { passive: true });
+window.addEventListener('touchend', function(e) {
+  var dx = e.changedTouches[0].clientX - tx0;
+  var dy = e.changedTouches[0].clientY - ty0;
+  if (Math.abs(dx) < 30 && Math.abs(dy) < 30) return;
+  var d = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 3 : 2) : (dy > 0 ? 1 : 0);
+  doMove(d);
+});
+
+$restart.addEventListener('click', restart);
+$overlay.addEventListener('click', function(e) { if (e.target === $overlay) restart(); });
+
+window.addEventListener('resize', function() {
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  cam.aspect = window.innerWidth / window.innerHeight;
+  cam.updateProjectionMatrix();
+});
+
+// ────────────────────────────────────────
+// AMBIENT BACKGROUND
+// ────────────────────────────────────────
+var dustGroup = new T.Group();
+scene.add(dustGroup);
+for (var i = 0; i < 50; i++) {
+  var g = new T.SphereGeometry(0.025, 4, 4);
+  var m = new T.MeshBasicMaterial({
+    color: new T.Color().setHSL(0.11 + Math.random() * 0.08, 0.5, 0.35 + Math.random() * 0.5),
+    transparent: true, opacity: 0.25 + Math.random() * 0.45,
+  });
+  var dot = new T.Mesh(g, m);
+  dot.position.set((Math.random() - 0.5) * 22, -1 + Math.random() * 9, (Math.random() - 0.5) * 22 - 4);
+  dot.userData = { by: dot.position.y, sp: 0.2 + Math.random() * 0.6, ph: Math.random() * Math.PI * 2, amp: 0.3 + Math.random() * 1.0 };
+  dustGroup.add(dot);
+}
+
+// ────────────────────────────────────────
+// GAME LOOP
+// ────────────────────────────────────────
+var clk = new T.Clock();
+var bgT = 0;
+
+function loop() {
+  requestAnimationFrame(loop);
+  var dt = Math.min(clk.getDelta(), 0.1);
+  bgT += dt;
+
+  // ── Shake ──
+  if (shakeT > 0) {
+    shakeT -= dt;
+    shakeAmp *= Math.exp(-6.0 * dt);
+    if (shakeT <= 0 || shakeAmp < 0.0005) {
+      shakeAmp = 0; shakeT = 0;
+      boardGroup.position.set(0, 0, 0);
+      boardGroup.rotation.set(0, 0, 0);
+    } else {
+      boardGroup.position.set(
+        (Math.random() - 0.5) * shakeAmp * 0.35,
+        Math.abs(Math.random() - 0.5) * shakeAmp * 0.15,
+        (Math.random() - 0.5) * shakeAmp * 0.35
+      );
+      boardGroup.rotation.x = (Math.random() - 0.5) * shakeAmp * 0.06;
+      boardGroup.rotation.z = (Math.random() - 0.5) * shakeAmp * 0.06;
+    }
+    cam.position.x = camBase.x + (Math.random() - 0.5) * shakeAmp * 0.9;
+    cam.position.y = camBase.y + (Math.random() - 0.5) * shakeAmp * 0.5;
+    cam.position.z = camBase.z + (Math.random() - 0.5) * shakeAmp * 0.7;
+    cam.lookAt(camLook);
+  } else {
+    boardGroup.position.lerp(new T.Vector3(0, 0, 0), 0.15);
+    boardGroup.rotation.x += (0 - boardGroup.rotation.x) * 0.15;
+    boardGroup.rotation.z += (0 - boardGroup.rotation.z) * 0.15;
+    cam.position.lerp(camBase, 0.08);
+    cam.lookAt(camLook);
+  }
+
+  // ── Piece animations ──
+  pieces.forEach(function(d) {
+    if (d.dead) return;
+    var g = d.group;
+
+    if (d.prog < d.dur) {
+      d.prog += dt;
+      var t = Math.min(d.prog / d.dur, 1.0);
+      var e = 1 - Math.pow(1 - t, 3);
+
+      g.position.x = d.sx + (d.ax - d.sx) * e;
+      g.position.z = d.sz + (d.az - d.sz) * e;
+
+      if (d.drop) {
+        var dt2 = Math.min(t * 1.15, 1.0);
+        var fallY = d.sy + (d.ay - d.sy) * (1 - Math.pow(1 - dt2, 4));
+        var bounce = t >= 0.88 ? Math.sin((t - 0.88) / 0.12 * Math.PI) * 0.45 * (1 - t) : 0;
+        g.position.y = fallY + bounce;
+
+        if (t >= 1.0) {
+          g.position.y = d.ay;
+          g.userData.isDropping = false;
+          d.drop = false;
+          var strength = Math.log2(d.value) * 0.16;
+          shake(strength);
+          burst(new T.Vector3(d.ax, 0.2, d.az), pieceColor(d.value), 15 + Math.floor(strength * 12));
+        }
+      } else {
+        g.position.y = d.sy + (d.ay - d.sy) * e;
+      }
+    }
+
+    if (g.userData.mergePulse > 0) {
+      g.userData.mergePulse -= dt * 3.5;
+      var s = 1 + Math.max(0, Math.sin(g.userData.mergePulse * Math.PI) * 0.35);
+      g.scale.setScalar(s);
+      if (g.userData.mergePulse <= 0) { g.userData.mergePulse = 0; g.scale.setScalar(1); }
+    }
+
+    var aura = g.getObjectByName('aura');
+    if (aura) aura.rotation.z += dt * 0.7;
+  });
+
+  // ── Particles ──
+  for (var i = fxs.length - 1; i >= 0; i--) {
+    var p = fxs[i];
+    p.userData.v.y -= 9.8 * dt;
+    p.position.x += p.userData.v.x * dt;
+    p.position.y += p.userData.v.y * dt;
+    p.position.z += p.userData.v.z * dt;
+    p.userData.life -= p.userData.decay * dt;
+    if (p.position.y < -6 || p.userData.life <= 0) {
+      fxGroup.remove(p); p.geometry.dispose(); p.material.dispose();
+      fxs.splice(i, 1);
+    } else {
+      p.material.opacity = Math.max(0, p.userData.life);
+    }
+  }
+
+  // ── Dust ──
+  for (var i = 0; i < dustGroup.children.length; i++) {
+    var d = dustGroup.children[i];
+    d.position.y = d.userData.by + Math.sin(bgT * d.userData.sp + d.userData.ph) * d.userData.amp;
+  }
+
+  // ── Pulse light ──
+  pointL.intensity = 32 + Math.sin(bgT * 0.6) * 4;
+
+  renderer.render(scene, cam);
+}
+
+// ────────────────────────────────────────
+// RESTART
+// ────────────────────────────────────────
+function restart() {
+  clearAllPieces();
+  for (var i = fxs.length - 1; i >= 0; i--) {
+    fxGroup.remove(fxs[i]); fxs[i].geometry.dispose(); fxs[i].material.dispose();
+  }
+  fxs.length = 0;
+  grid = emptyGrid();
+  score = 0;
+  gameOver = false;
+  busy = false;
+  shakeAmp = 0; shakeT = 0;
+  tileSeq = 0;
+  $overlay.classList.remove('active');
+  updateUI();
+  boardGroup.position.set(0, 0, 0);
+  boardGroup.rotation.set(0, 0, 0);
+  cam.position.copy(camBase);
+  cam.lookAt(camLook);
+
+  var ec = emptyCells();
+  var t1 = ec[Math.floor(Math.random() * ec.length)];
+  grid[t1.r][t1.c] = 2;
+  spawnPiece(t1.r, t1.c, 2, 5 + Math.random() * 2);
+
+  var ec2 = emptyCells();
+  var t2 = ec2[Math.floor(Math.random() * ec2.length)];
+  grid[t2.r][t2.c] = 2;
+  spawnPiece(t2.r, t2.c, 2, 5 + Math.random() * 2);
+}
+
+// ────────────────────────────────────────
+// INIT
+// ────────────────────────────────────────
+bestScore = 0;
+try { bestScore = parseInt(localStorage.getItem('best2048-3d') || '0'); } catch(e) {}
+updateUI();
+restart();
+loop();
+
+console.log('🏰 3D 2048 — 棋子传奇 已启动');
+console.log('  ↑↓←→ / WASD 移动棋子');
+console.log('  棋子从高空坠落，棋盘震动！');
+console.log('  数字越大，棋子越重量级 💪');
+
+} // end initGame
+</script>
+</body>
+</html>
